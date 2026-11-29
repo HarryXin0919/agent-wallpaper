@@ -157,13 +157,22 @@ function createWindow(d) {
     webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: false, spellcheck: false },
   });
   rec.win = win;
+  if (WIN) {
+    // the window is destroyed from outside when Explorer goes away: finish that properly (see desk.finishDestroy);
+    // the 'closed' handler below then builds a new one
+    const h = hwnd(rec); let going = false;
+    win.hookWindowMessage(0x0002, () => { going = true; });                    // WM_DESTROY
+    win.hookWindowMessage(0x0082, () => { if (going) return; going = true; log('window destroyed from outside', d.id); try { desk.finishDestroy(h); } catch (err) { log('finishDestroy failed', String(err)); } }); // WM_NCDESTROY
+  }
   if (MAC) { win.setVisibleOnAllWorkspaces(true); win.setIgnoreMouseEvents(true); }
   win.setMenu(null);
   win.loadFile(path.join(here, 'index.html'));
   if (process.env.WALL_LOG) win.webContents.on('console-message', (e) => log('page', e.level, e.message, (e.sourceId || '').split('/').pop() + ':' + e.lineNumber));
   win.once('ready-to-show', () => {
+    rec.ready = true;
     rec.attach = desk.attach(hwnd(rec), rec.rect, PLACES[place]);
     log('attach', d.id, rec.attach);
+    if (!rec.attach.ok) return; // no desktop window yet (Explorer is starting): the timer below tries again, and shows it then
     win.showInactive();
     // Electron trims its old frame from the size once shown; set the full size again
     for (const ms of [200, 1200]) setTimeout(() => { if (live(rec)) desk.place(hwnd(rec), rec.rect); }, ms);
@@ -612,8 +621,19 @@ function setPaused(v) { paused = v; pushState(); menu(); if (!paused && pollAll(
 // show / hide: hiding closes the drawing windows entirely (frees their memory); the program keeps running in the tray
 function setShown(v) { shown = v; menu(); syncWindows(); }
 function setText(v) { showText = v; pushState(); menu(); }
+// A "running" marker: there while the program runs, taken away when it quits in the ordinary way. The start-up
+// watcher (app/watch.ps1) opens the program again when the marker is still there but the program is gone: it crashed.
+const RUNNING = path.join(app.getPath('userData'), 'running');
+let marked = false;
+function markRunning(on) {
+  try {
+    if (on) { fs.mkdirSync(path.dirname(RUNNING), { recursive: true }); fs.writeFileSync(RUNNING, String(process.pid)); marked = true; }
+    else if (marked) { marked = false; fs.unlinkSync(RUNNING); }
+  } catch {}
+}
 function quit() {
   quitting = true;
+  markRunning(false);
   try { if (helper) helper.kill(); } catch {}
   for (const r of [...wins.values()]) closeWin(r);
   for (const r of readers.values()) { try { r.close && r.close(); } catch {} }
@@ -810,6 +830,7 @@ function registerKeys() {
 }
 
 app.whenReady().then(() => {
+  markRunning(true);
   // no network from the pages: only local files may load
   session.defaultSession.webRequest.onBeforeRequest((d, cb) => { const block = !/^(file|devtools|data|blob|chrome-extension):/.test(d.url); if (block) log('blocked', d.url); cb({ cancel: block }); });
   // pages get no permissions, except that the settings window may list the installed fonts (for the font menu)
@@ -883,8 +904,11 @@ app.whenReady().then(() => {
   // stay behind the icons (Explorer restarts), and rest while a full-screen window hides a screen
   setInterval(() => {
     for (const r of wins.values()) {
-      if (!live(r)) continue;
-      if (!desk.attached(hwnd(r))) { r.attach = desk.attach(hwnd(r), r.rect, PLACES[place]); log('reattach', r.id, r.attach); }
+      if (!live(r) || !r.ready) continue;
+      if (!desk.attached(hwnd(r))) {
+        r.attach = desk.attach(hwnd(r), r.rect, PLACES[place]); log('reattach', r.id, r.attach);
+        if (r.attach.ok && !r.win.isVisible()) { r.win.showInactive(); desk.place(hwnd(r), r.rect); sendTo(r, 'all', helloFor(r)); const rr = r; setTimeout(() => { if (live(rr)) desk.place(hwnd(rr), rr.rect); }, 1200); }
+      }
       const c = process.env.WALL_UNCOVERED ? false : desk.covered(r.rect);
       if (c !== r.covered) { r.covered = c; sendTo(r, 'state', stateMsg(r)); }
     }
@@ -911,5 +935,5 @@ app.whenReady().then(() => {
   }, Number(process.env.WALL_CAPTURE_AFTER || 6000));
 });
 
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { markRunning(false); globalShortcut.unregisterAll(); });
 app.on('window-all-closed', () => { if (quitting) app.quit(); });

@@ -1,6 +1,7 @@
 // Puts a window between the desktop wallpaper and the desktop icons, using plain Win32 calls.
 // Nothing is changed in Windows settings; on exit the window is simply taken away again.
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
 const require = createRequire(import.meta.url);
 const koffi = require('koffi');
 
@@ -30,6 +31,7 @@ const W = {
   EnumWindows: user32.func('bool __stdcall EnumWindows(EnumProc *cb, intptr_t lparam)'),
   GetWindow: user32.func('intptr_t __stdcall GetWindow(intptr_t hwnd, uint32_t cmd)'),
   RedrawWindow: user32.func('bool __stdcall RedrawWindow(intptr_t hwnd, void *rect, void *rgn, uint32_t flags)'),
+  SendMessageW: user32.func('intptr_t __stdcall SendMessageW(intptr_t hwnd, uint32_t msg, uintptr_t w, intptr_t l)'),
 };
 
 const GWL_STYLE = -16, GWL_EXSTYLE = -20;
@@ -46,6 +48,8 @@ export function className(h) {
 
 // the window Explorer draws the wallpaper in, and where the icons are
 function findDesktop() {
+  // test hook: a file holding the handle of a stand-in for Explorer's desktop window (test/explorer-gone.mjs)
+  if (process.env.WALL_DESKTOP) { let h = 0; try { h = Number(fs.readFileSync(process.env.WALL_DESKTOP, 'utf8').trim()) || 0; } catch {} return { mode: 'classic', parent: h, defView: 0, worker: 0 }; }
   const progman = W.FindWindowW('Progman', null);
   const out = [0];
   // ask Explorer to create the wallpaper layer if it has not yet
@@ -69,7 +73,7 @@ function findDesktop() {
 const wins = new Map();
 export function attach(hwnd, rect, opts = {}) {
   const d = findDesktop();
-  if (!d.parent) return { ok: false, why: 'desktop window not found' };
+  if (!d.parent || !W.IsWindow(d.parent)) return { ok: false, why: 'desktop window not found' };
   let style = Number(W.GetWindowLongPtrW(hwnd, GWL_STYLE));
   style = (style & ~WS_POPUP) | WS_CHILD; // keep the frame flags: Chromium sizes its frameless client area from them
   W.SetWindowLongPtrW(hwnd, GWL_STYLE, style >>> 0);
@@ -81,6 +85,7 @@ export function attach(hwnd, rect, opts = {}) {
   // newer desktop: sit inside the WorkerW that paints the wallpaper (it is below the icons)
   if (d.mode === 'raised' && d.worker && opts.inWorker) { d.mode = 'raised-worker'; d.parent = d.worker; }
   W.SetParent(hwnd, d.parent);
+  if (Number(W.GetParent(hwnd)) !== Number(d.parent)) return { ok: false, why: 'could not be placed in the desktop window' }; // Explorer is starting or going: tried again shortly
   const vx = W.GetSystemMetrics(76), vy = W.GetSystemMetrics(77); // the parent spans the whole virtual screen
   const x = rect.x - vx, y = rect.y - vy;
   if (d.mode === 'raised') {
@@ -117,6 +122,12 @@ export function attached(hwnd) {
   const current = wins.get(Number(hwnd));
   return !!current && W.IsWindow(hwnd) && W.IsWindow(current.parent) && Number(W.GetParent(hwnd)) === Number(current.parent);
 }
+
+// Explorer going away (it crashes, or is restarted) takes our window with it, since ours is a child of its desktop
+// window. Windows then destroys ours with the last message only (WM_NCDESTROY, no WM_DESTROY before it), and
+// Electron crashes on that. Called from the window's own message hook when that happens, this sends the missing
+// message first, so the window closes the ordinary way and can be built again.
+export function finishDestroy(hwnd) { W.SendMessageW(hwnd, 0x0002, 0, 0); }
 
 export function detach(hwnd) {
   const current = wins.get(Number(hwnd));

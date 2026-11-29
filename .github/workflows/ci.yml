@@ -22,6 +22,9 @@ jobs:
         run: npm test
       - name: Launch check (starts the app on made-up logs and captures the screen)
         run: npm run test:launch
+      - name: Explorer-gone check (the desktop window the wallpaper sits in is destroyed; the app must stay up)
+        if: runner.os == 'Windows'
+        run: npm run test:explorer
       - uses: actions/upload-artifact@v4
         if: always()
         with:
