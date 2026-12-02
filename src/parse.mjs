@@ -138,13 +138,14 @@ function textOf(c) {
 
 // Feeds on log records one at a time and keeps only the latest task (bounded memory for live use).
 export class Stream {
-  constructor(keepAll = false) { this.keepAll = keepAll; this.ev = []; this.byTool = new Map(); this.title = null; this.mode = null; this.last = 0; this.plan = null; this.msgs = new Map(); }
+  constructor(keepAll = false) { this.keepAll = keepAll; this.ev = []; this.byTool = new Map(); this.title = null; this.mode = null; this.entry = null; this.last = 0; this.plan = null; this.msgs = new Map(); }
   line(s) { if (!s) return; let d; try { d = JSON.parse(s); } catch { return; } this.feed(d); }
   push(e) { this.ev.push(e); if (e.t > this.last) this.last = e.t; }
   feed(d) {
     if (d.type === 'custom-title' || d.type === 'agent-name') { this.title = d.customTitle || d.agentName || this.title; return; }
     const t = ts(d.timestamp);
     if (d.permissionMode) this.mode = d.permissionMode;
+    if (d.entrypoint) this.entry = d.entrypoint; // what started the session: the terminal, the desktop app, or another program (`claude -p`)
     if (d.type === 'user') {
       const p = promptText(d);
       if (p) {

@@ -7,7 +7,11 @@
     // the step it asks about to the log only once you answer, so meanwhile the log shows nothing pending.
     // (a prompt left open over 2 hours: the session was most likely closed with it, like an abandoned task below)
     if (task.exact && task.ask && task.ask <= now && now - task.ask < 2 * 3600e3) return { kind: 'wait', since: task.ask, approval: true, why: 'approve' };
-    if (!ev.length) return now - task.t0 > 8 * 60000 ? { kind: 'stuck', since: task.t0, why: 'idle' } : { kind: 'think', since: task.t0 };
+    if (!ev.length) {
+      // never answered: after 2 hours it is treated like any other task left behind, so it fades out on its own
+      if (now - task.t0 > 2 * 3600e3) return { kind: 'done', since: task.t0, abandoned: true, why: 'abandoned' };
+      return now - task.t0 > 8 * 60000 ? { kind: 'stuck', since: task.t0, why: 'idle' } : { kind: 'think', since: task.t0 };
+    }
     const lastAct = Math.max(task.t0, ...ev.map((e) => Math.max(e.t + (e.dur || 0), e.tEnd && e.tEnd <= now ? e.tEnd : 0)));
     // a turn can stop and later continue (an app event wakes it); only the last stop with nothing after it counts
     let lastStop = -1;

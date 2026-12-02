@@ -41,6 +41,30 @@ test('Claude Code: the latest task, its plan, actions and tokens', () => {
   assert.equal(Scene.stateOf(done.task, NOW).kind, 'done');
 });
 
+test('Claude Code: a request sent by a program shows only once it does a step; one never answered ages out', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-wallpaper-sent-'));
+  const pd = path.join(root, 'home'); fs.mkdirSync(pd);
+  const at = (s) => new Date(NOW - s * 1000).toISOString();
+  const user = (entry, s, text) => ({ type: 'user', entrypoint: entry, timestamp: at(s), message: { role: 'user', content: text } });
+  const reply = (entry, s, content, stop) => ({ type: 'assistant', entrypoint: entry, timestamp: at(s), message: { id: 'm' + s, role: 'assistant', content, stop_reason: stop || null, usage: { input_tokens: 10, output_tokens: 5 } } });
+  const put = (id, recs) => fs.writeFileSync(path.join(pd, id + '.jsonl'), recs.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  // a script keeping a login alive: one short request, with a reply and without one
+  put('sent-unanswered', [user('sdk-cli', 600, 'ok')]);
+  put('sent-answered', [user('sdk-cli', 300, 'ok'), reply('sdk-cli', 295, [{ type: 'text', text: 'Ready.' }], 'end_turn')]);
+  // a script that has Claude do real work
+  put('sent-working', [user('sdk-cli', 120, 'Update the changelog'), reply('sdk-cli', 115, [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'CHANGELOG.md' } }])]);
+  // typed by the person in the terminal, no reply yet
+  put('typed-unanswered', [user('cli', 600, 'Why is the build slow?')]);
+  const L = new Live(root, { hours: 12 }); L.scan(); L.poll();
+  const snap = L.snapshot();
+  assert.deepEqual(snap.map((x) => x.id).sort(), ['sent-working', 'typed-unanswered']);
+  const typed = snap.find((x) => x.id === 'typed-unanswered').task;
+  assert.equal(Scene.stateOf(typed, NOW).kind, 'stuck');                 // 10 minutes without a reply
+  assert.equal(Scene.stateOf(typed, NOW + 110 * 60e3).kind, 'stuck');    // still under 2 hours
+  const later = Scene.stateOf(typed, NOW + 2 * 3600e3);
+  assert.equal(later.kind, 'done'); assert.equal(later.abandoned, true); // over 2 hours: left behind, fades out
+});
+
 test('Codex: request text, actions, quota and title', () => {
   const C = new CodexLive(P.codex, { hours: 12 }); C.scan(); C.poll();
   const [s] = C.snapshot();

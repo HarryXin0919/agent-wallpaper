@@ -117,6 +117,9 @@ export class Live {
     for (const s of this.sessions.values()) {
       const ev = s.stream.ev;
       if (!ev.length) continue;
+      // a request another program sent with `claude -p` (a script keeping a login alive, say) is not work the person is
+      // following: it is shown only once it does a step
+      if (s.stream.entry === 'sdk-cli' && !ev.some((e) => e.k === 'tool')) continue;
       const first = ev[0];
       const task = { prompt: first.k === 'prompt' ? first.text : '', t0: first.t, ev: [], title: s.stream.title, mode: s.stream.mode };
       for (const e of ev) {
